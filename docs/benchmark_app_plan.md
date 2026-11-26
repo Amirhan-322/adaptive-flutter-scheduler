@@ -18,9 +18,17 @@ The first complete deliverable runs one scenario through main, fresh, and
 persistent execution, validates task results, displays a short summary, and
 exports JSON/CSV. The same scenario can then be used with external adapters.
 
-The application supports the research questions by varying task complexity,
-data, arrival intensity, UI workload, and execution environment. The policy under
-investigation is defined by the connected implementation.
+### Research questions and hypotheses
+
+These questions follow the [research scope](chapters.tex).
+The current stage measures RQ1 and establishes the protocol for RQ2 and RQ3.
+The latter comparisons run once the selector and baseline adapters are available.
+
+| Question | Hypothesis and comparison |
+| --- | --- |
+| RQ1. How do computation size, transferred data, task frequency, and device performance change the costs of main-isolate execution, short-lived isolates, and persistent workers? | H1. Main has lower task latency for small, infrequent tasks. Under sustained computational load, a warm persistent worker amortizes startup relative to fresh isolates and reduces animation stalls relative to main. Larger transfers can shift the crossover. Match inputs and vary computation, payload, arrival rate, and device. |
+| RQ2. When does runtime execution selection improve frame-processing delay, frame-budget exceedances, task latency, and scheduling overhead relative to fixed and hybrid strategies? | H2. Under changing task and UI load, runtime selection reduces animation stalls relative to a calibrated hybrid policy with frozen thresholds without exceeding the prespecified task-latency tolerance. Under steady load, a fixed strategy can have lower overhead. Compare against all three fixed strategies and the frozen hybrid. Isolate the contribution of UI feedback with an ablation that disables only UI inputs and starts from matched estimates and learning budgets. |
+| RQ3. How do calibration budget and transfer to unseen device–OS configurations affect frame performance, task latency, and scheduling overhead? | H3. A small target calibration budget improves transfer relative to zero target calibration and narrows the gap to a target-calibrated reference. Compare all three arms on held-out device–OS configurations and record calibration time and task count separately. Keep target evaluation streams separate from calibration streams. |
 
 ## 2. Platforms, SDK, and technology stack
 
@@ -195,8 +203,8 @@ or connected package manages its queues, workers, and execution admission.
 This preserves the implementation's behavior during the experiment.
 
 The generator runs in a separate isolate and records planned and actual send
-times. When main is blocked, tasks may wait in its port. Common measurements
-include this delay through latency relative to the planned arrival time.
+times. When main is blocked, tasks may wait in its port. The common protocol
+accounts for that backlog before any adapter admission decision (Section 9).
 
 ## 5. Executor integration contract
 
@@ -244,10 +252,20 @@ time. Pending tasks are tracked by the corresponding reference adapter. Main
 processes incoming calls sequentially through its event loop. The limit is
 configured through adapterOptions.referenceConcurrency and recorded in the manifest.
 
-Workload controls determine the arrival rate, while adapter options determine
-execution resources. When an external package is connected, supported limits
-are checked through its capabilities and options. The report records actual
-comparison conditions, including the availability of worker and queue information.
+Declare the comparison series before running a suite:
+
+| Series | Resource policy | Interpretation |
+| --- | --- | --- |
+| Matched resources | Set the same effective limit on concurrently executing computations, beginning at one, and use the same payload and transfer mode. Match exposed queue bounds and admission rules for the contrast, or use a common finite schedule below those bounds and verify that they never bind. | Compare execution strategies under controlled conditions. An adapter whose relevant limits cannot be configured or verified is ineligible for that contrast. |
+| Native settings | Use each adapter's documented defaults or explicitly registered deployment configuration. Offer the same workload even if worker counts, queues, or admission policies differ. | Compare complete configurations, including their resource use and admission behavior. |
+
+Before a matched run, document adapter capabilities and verify effective limits
+using lifecycle telemetry or a controlled concurrency and queue probe. In both
+series, record configured and observed worker limits, queue bounds, admission and
+overflow behavior, transfer mode, and telemetry availability. Record unknown
+values explicitly. Keep matched-resource and native-setting results in separate
+tables. In the RQ2 ablation, keep resource settings, the task-cost estimator,
+execution-history inputs, and queue-state inputs identical across variants.
 
 ## 6. Tasks and workload changes
 
@@ -359,12 +377,14 @@ versions, so the exact plan and data are part of the reproducibility bundle.
 [Dart Random](https://api.dart.dev/dart-math/Random/Random.html).
 
 The proposed random pilot uses seeds 42, 73, and 101 with five repetitions each.
-Data is analyzed using matching scenarios and complete runs.
+Use these runs to estimate variability and choose the final repetition count.
+The analysis protocol in Section 11 defines pairing and treatment of failures.
 
 ## 8. Example configuration
 
-This single-run example increases and decreases the arrival rate while keeping
-the remaining parameters fixed. WorkUnits and rates are refined during the pilot.
+This single-run example checks controller transitions while keeping the remaining
+parameters fixed. The research suite uses the capacity and recovery protocol in
+Section 9 to set rates and durations.
 
 ```json
 {
@@ -417,7 +437,7 @@ and Completed. Interruptions receive Cancelled or Failed with a reason.
 
 1. Read and validate the configuration, then prepare fixtures and plans.
 2. Prepare the selected adapter and UI scene.
-3. Record the start time and submit tasks according to the plan.
+3. Run the configured warmup or verify the cold state. Record the measurement start and submit tasks according to the plan.
 4. Stop submissions and await results within the drain timeout.
 5. Collect remaining frame reports, close the adapter, and check counters.
 6. Save files and display a short summary.
@@ -428,6 +448,7 @@ and Completed. Interruptions receive Cancelled or Failed with a reason.
 | Data, generator, and UI preparation | Separate durations in setup.json |
 | Adapter prepare | Separate duration and a description of created resources |
 | Warm persistent reference | Creation and handshake before the common start timestamp, with costs saved separately |
+| Executor warmup and selector calibration | Separate traces before measurement, with task count, time, and resulting state recorded |
 | Cold persistent reference | Creation on the first task, included in its latency |
 | Fresh reference | Isolate creation included in every task's latency |
 | Message preparation and result processing | Part of task latency, with separate timestamps where available |
@@ -435,18 +456,78 @@ and Completed. Interruptions receive Cancelled or Failed with a reason.
 | close and export | Separate finalization durations |
 
 For the persistent reference, adapterOptions.workerStartMode selects warm or
-cold. External adapters document their prepare behavior and supported initial
-states. The default UI warmup phase is 2000 ms. Initial resource state is
-restored between repetitions according to the configuration.
+cold. External adapters document what prepare initializes, how to reset state,
+and which starting states they can reproduce. Run separate cold-start and
+steady-state series. Start each repetition with a fresh process or a verified
+equivalent reset of workers, queues, caches, and selector state. Record the
+reset method and first-task latency separately. The 2000 ms UI warmup initializes
+the scene and is tracked independently from executor warmup.
+
+For the steady-state series, run a separate pilot with the same build mode and
+representative tasks, inputs, and load as the measurement suite. Use fixed-size
+windows to track throughput, median task latency, and worker readiness. As an
+initial pilot criterion, require three consecutive windows within 5% of their
+pooled throughput and median latency, with the intended workers ready and no
+pending startup work. Record available cache, compilation, and selector-state
+signals. Before final runs, freeze a common warmup trace long enough to meet the
+verified criterion for every compared arm, followed by a drain and readiness
+check. Warmup tasks and timestamps are labeled separately from measured tasks.
+If stability cannot be demonstrated within the pilot budget, classify the
+configuration as a separate transient series. Fresh isolates still incur startup
+on every measured call. Adaptive experiments start from the prescribed policy
+state and calibration budget. For RQ3, count all target tasks that can update
+policy state against that budget, including warmup tasks, or disable learning
+during warmup. Use separate fixtures and seeds for calibration and evaluation.
 
 Minimal single-task measurements use closed_loop, where the next task is
 submitted after the previous one completes. Scenarios with a specified arrival
 intensity use open_loop and a previously generated arrival plan.
 
-The maxOutstandingTasks limit covers all submitted tasks without a terminal
-result, including those waiting in the main port. At the limit, the generator
-records overload and stops submissions. The full planned stream and the
-actually sent prefix are saved.
+For scripted open-loop research runs, validate the planned task count against
+`maxOutstandingTasks` before launch. Reserve one slot per planned task so the
+producer can offer the entire trace even if main is blocked for the full run.
+The limit is the harness safety bound and includes messages in transit. Use
+shorter phases or a separately validated larger bound if a suite exceeds it.
+An adapter may reject an offered task through its ordinary admission policy.
+
+The producer owns an idempotent ledger keyed by taskId. It records each send
+before sending, and the receiver acknowledges delivery and reports each terminal
+outcome after validation or rejection. Record adapter admission separately when
+observable. Acknowledgments reconcile the ledger and expose backlog. Delayed
+acknowledgments leave tasks outstanding and never pace the scripted producer.
+At finalization, reconcile the producer and receiver logs by taskId. Record
+planned, sent, received, rejected, completed, failed, cancelled, unfinished, and
+unsent counts. A harness interruption or safety stop preserves the offered prefix
+and reason. An incomplete offered trace cannot enter matched latency comparisons.
+For an interactive run whose total is unknown, consume a slot on send and release
+it only on terminal acknowledgment. At the cap, record a safety stop and preserve
+the prefix for diagnosis.
+
+### Load transitions and recovery
+
+Pilot a rate sweep per device, workload, and resource series. Find a sustainable
+rate from stable backlog, completions tracking arrivals, and no overload
+rejections or timeouts after warmup. Freeze common task rates per comparison
+block, including a low rate sustainable by all arms where feasible and a high
+rate above the chosen fixed reference's sustainable rate. Use the same offered
+rates and traces across adapters. Record which arms actually become overloaded.
+Before final collection, define detectable overload as sustained harness backlog
+growth over a fixed window sequence, adapter overload rejections, or deadline
+misses above a fixed tolerance. Record which condition was met and when.
+Vary high-phase duration in the pilot so it spans multiple measurement windows
+and can expose both the onset and persistence of overload. Fix all phase
+durations, the observation horizon, window width, and recovery tolerances before
+the final runs. If a low phase is not sustainable, report that configuration
+and interpret the step experiment as sustained overload.
+
+Measure time from the planned step down to the start of the first three
+consecutive windows in which pre-step work has drained and outstanding work
+and animation stalls return within the prespecified low-phase tolerances.
+Set those tolerances from the matched low-phase baseline in the pilot and
+report them in the suite. An overloaded run that fails to recover by the end of
+the low phase is right-censored. Record runs that never overloaded separately
+from recoveries. Export time series for offered, completed, and rejected work,
+backlog, frame gaps, and available policy decisions alongside recovery times.
 
 Initial pilot settings follow.
 
@@ -459,10 +540,14 @@ Initial pilot settings follow.
 | frameReportWaitMs | 2500 |
 | pilotRepetitions | 5 |
 
-Each task has one terminal status of completed, failed, cancelled, or unfinished.
-Duplicate result delivery is handled by taskId. Executor failure records a run
-error, stops submissions, and preserves available results. Task conditions and
-outcomes are retained for all completion paths supported by the adapter.
+Each sent task has one terminal status of completed, rejected, failed, cancelled,
+or unfinished. Tasks still pending at the drain deadline are unfinished with a
+timeout reason. Reconcile `planned = sent + unsent` and
+`sent = completed + rejected + failed + cancelled + unfinished`. Record receipt
+and admission separately. Deduplicate acknowledgments and results by taskId.
+After a fatal adapter failure, keep offering the scripted trace to the receiver
+while the harness can continue, and record subsequent tasks as failed with an
+adapter-unavailable reason. Preserve existing results and report the run error.
 
 ## 10. Common metrics and diagnostics
 
@@ -477,14 +562,34 @@ Overall latency is completedUs - plannedSubmitUs. Latency after receipt is
 completedUs - receivedUs. The synchronous duration of the submit call is also
 recorded. Waiting inside a package is measured when telemetry is available.
 
-Outputs include P50/P95 latency, completions and errors, throughput, outstanding
-work, and recovery time after the load decreases. P99 is reported with a
-sufficient observation count. The unit of comparison is a complete run.
+Outputs include P50/P95 completion latency, outcomes relative to planned work,
+throughput, outstanding work, and recovery time after the load decreases. Export
+the success fraction within a prespecified task deadline over **all planned
+tasks**, alongside completion-conditioned latency. Report per-run P99 only with
+at least 1,000 valid completions. Aggregate at run level as described in Section 11.
+Set the drain timeout to cover the last planned task's deadline so every task
+in a fully offered trace has a deadline outcome. In the exported time series,
+reconstruct harness backlog from sends and terminal events on the validated
+clock mapping, and report adapter queue depth as a distinct optional metric.
 
-Dart events use Timeline.now, with cross-isolate clock comparability checked
-on each target configuration. Raw FrameTiming timestamps and clock correlation
-are saved separately. The pilot checks their relationship before time-series
-analysis.
+Dart events use Timeline.now. Bracket timestamp exchanges between the producer
+and main isolates before and after each run. Retain round-trip bounds, estimate
+clock offset from the tightest exchanges, and check for drift. For FrameTiming,
+retain raw timestamps and identify a frame phase that can be paired with a
+verified timestamp for the same frame in the Dart clock domain. Verify that
+pairing with trace anchors in a pilot on each device–OS, renderer, and build mode
+used for measurements. Callback delivery time is stored independently because
+batching introduces variable delay.
+
+Collect anchors near the start and end of the observation window. Export the
+anchor pairs, offset and drift estimates, and mapping uncertainty. Require
+held-out anchor residuals plus anchor uncertainty to be within one quarter of
+the refresh interval, with coverage across the run. Mark frames whose uncertainty
+interval overlaps a phase boundary as ambiguous and report their count. When
+the clock mapping fails validation or verified anchors are unavailable, report
+within-clock durations and intervals. Mark cross-clock latencies, frame phase
+assignments, and joint recovery metrics as unavailable when they depend on the
+failed mapping.
 [Timeline.now](https://api.dart.dev/dart-developer/Timeline/now.html),
 [FrameTiming timestamps](https://api.flutter.dev/flutter/dart-ui/FrameTiming/timestampInMicroseconds.html).
 
@@ -492,10 +597,24 @@ analysis.
 
 The common monitor uses addTimingsCallback to record buildDuration,
 rasterDuration, vsyncOverhead, totalSpan, raw timestamps, and delivery time.
-For continuous animation, intervals between reported frames are calculated
-using the preceding frame beyond the window boundary when needed. Frame counts
-and the fractions exceeding stage budgets are recorded. The budget is derived
-from the recorded display refresh rate.
+Report build/raster budget exceedances over produced frames. Separately, for
+continuous animation at a verified fixed refresh rate, measure gaps between
+frame starts in raw frame-clock order, including the preceding and following
+frame when they bracket the measurement window. With refresh interval `T`,
+count gaps above `1.5 × T`, record the longest gap and excess gap time above `T`,
+and estimate missing frame opportunities in each gap as `max(0, round(gap/T) - 1)`.
+For phase summaries, attribute the estimated opportunities to their timestamps
+inside the phase window. Report the estimated missing share over produced frames
+plus estimated missing opportunities. Flag unbracketed observation boundaries
+and treat them as censored when computing gap durations. Restrict opportunity
+estimates to uninterrupted animation with stable refresh. Flag backgrounding,
+intentional pauses, changes in refresh rate, and incomplete frame collection.
+
+Frame gaps are a proxy for animation stalls. In the pilot, compare a continuous
+animation control against a run with injected main-isolate blocking of known
+duration. Check that gaps detect time with little or no frame production even
+when the reported build and raster durations remain below budget. Compare gap
+estimates against platform trace data where available.
 
 Reports arrive in batches, approximately once per second in release mode.
 They are assigned to measurement phases by frame time, with clock-correlation
@@ -553,18 +672,19 @@ retained for repeated export.
 | File | Contents |
 | --- | --- |
 | manifest.json | Schema, runId, build, device, OS, viewport/DPR, renderer, refresh rate, tools, and terminal status |
-| adapter_info.json | Adapter identifier, version, options, capabilities, and initial state |
+| adapter_info.json | Adapter identifier, version, options, comparison series, effective resource limits, queue and admission policy, and initial state |
 | source_config.json | Original scenario or suite JSON |
 | resolved_config.json | All applied settings for the individual run |
-| setup.json | Data and UI preparation, prepare/close, and finalization |
-| tasks.csv | Parameters, common timestamps, available internal measurements, and task statuses |
+| setup.json | Data and UI preparation, reset and warmup traces, calibration expenses, prepare/close, and finalization |
+| tasks.csv | Parameters, send and receipt timestamps, terminal acknowledgments, optional admission and internal measurements, and task statuses |
 | frames.csv | Frame measurements and delivery time |
+| clock_correlation.json | Anchors, estimates, uncertainty, per-clock validation, and phase assignment availability |
 | load_events.csv | Phases and actual application of manual changes |
 | workload_trace.csv | All planned tasks and their arrival times |
 | ui_trace.json | UI phases and initial element parameters |
 | fixtures/ | Input data used for replay |
 | adapter_events.jsonl | Additional events provided by the adapter |
-| summary.json | Summary and completion counters |
+| summary.json | Accounting counters, latency and throughput, frame-gap metrics, and recovery status |
 
 Events are buffered during measurement, and files are written during
 finalization. The manifest starts with running status and later receives the
@@ -593,8 +713,47 @@ results/
 
 Diagnostics contain original snapshots and traces, system_metrics.csv, and
 diagnostics_manifest.json with the tool, version, PID, build mode, settings,
-and time boundaries. Analysis records its input runIds, script version, and
-parameters. The report accounts for errors and incomplete runs.
+and time boundaries.
+
+### Confirmatory analysis
+
+Before final collection, record the primary contrast and endpoint for each
+research question, the smallest meaningful effect, the acceptable task-latency
+regression, task deadlines, the final number of seeds and repetitions per seed,
+and the eligibility and missing-data rules. Use pilot variability to choose a
+sample size for the target interval precision on paired differences. Keep pilot
+runs out of the final inference. Use paired blocks of device–OS, build mode,
+resource series, scenario, seed, and repetition, with adapter order randomized
+and balanced across repetitions. Use separate seeds for workload variation and
+adapter order. Report device–OS configurations as separate strata.
+
+Use per-run outcomes as observations. For RQ1, compare run-level P95 completion
+latency and deadline success across fixed strategies and report how differences
+vary with workload and device. For RQ2, use the estimated missing-frame share
+under continuous animation for the primary contrast against the frozen hybrid.
+Check the run-level P95 difference against the latency tolerance and report
+deadline success, frame processing, throughput, overhead, and recovery alongside
+it. For RQ3, compare small-budget transfer against zero-budget transfer on held-out
+configurations and report the remaining gap to target calibration, using the
+same UI and task outcomes and recording the cost of calibration.
+
+Report mean paired differences in original units and 95% confidence intervals.
+For the RQ2 latency guardrail, compare the upper confidence bound with the
+prespecified regression tolerance and evaluate deadline success alongside it.
+Use a hierarchical paired bootstrap that resamples seeds within a stratum and
+then complete repetition blocks within each sampled seed, preserving all arms
+of each block. Treat additional workload slices and endpoints as exploratory.
+Report estimated recovery by the fixed observation horizon among overloaded
+runs, along with the number censored and the number that never overloaded.
+
+Show planned, offered, rejected, completed, unfinished, and interrupted work by
+adapter. Keep runs with fully offered traces and adapter rejections in the
+deadline-success analysis. Report complete paired block counts per endpoint.
+For harness failures or unavailable measurements, retain the run and reason in
+the accounting tables and show which pairs became ineligible. Report any
+endpoint sensitivity to missing pairs. Record input runIds, analysis version,
+suite parameters, bootstrap settings, and eligibility decisions in the analysis
+manifest.
 
 ## 12. UI and user workflow
 
@@ -627,16 +786,19 @@ Acceptance of the first version uses the following observable outcomes.
 - A scenario authored on a computer can be imported, validated, and expanded into the expected runs.
 - Increases and decreases in arrivals, computation, data, and UI are reflected in plans and events.
 - Reference executors return identical, correct results.
-- Open-loop preserves the specified plan independently of execution speed and records backlog.
+- A deliberate main-isolate block and an adapter rejection test demonstrate identical scripted offers, per-task accounting, and backlog reconciliation.
 - All compared adapters in a block use matching plans and fixtures.
+- A resource probe verifies eligibility for matched-resource comparison and the export identifies native-setting comparisons.
 - UI complexity changes, random arrivals, and time-based animation are verified.
 - Repetitions use matching SDK/buildMode and restored initial state.
-- Warm/cold and fresh costs follow the declared measurement boundaries.
+- Warm/cold and fresh costs follow the declared measurement boundaries, and the pilot verifies the steady-state criterion.
+- Clock validation controls phase attribution, and an injected main-isolate block produces measurable frame gaps during animation.
+- The load-step pilot demonstrates detection of overload, recovery, and recovery censoring.
 - Submitted-task counters reconcile with terminal statuses and outstanding work.
 - An adapter with limited telemetry retains common task/frame metrics and field availability information.
 - Adapter replacement uses the registry and common contract while preserving the generator, UI, and export.
 - UI and BENCH_AUTORUN follow the same launch path.
-- Exported data can be imported into results/raw, diagnostics are linked to runId, and Python produces a report.
+- Exported data can be imported into results/raw, diagnostics are linked to runId, and Python produces paired estimates and reports failed runs.
 
 The limits, UI levels, task selection, and repetition counts above are initial
 proposals for the benchmark pilot. Its measurements will refine the protocol.
